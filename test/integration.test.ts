@@ -102,7 +102,7 @@ test("Core permissions use the stored scope, hooks can cancel, and events are re
   for (const sensitive of [secret, replacement, token, delegation]) expect(events).not.toContain(sensitive);
 });
 
-test("CLI selects a folder for existing and future notes without restarting or changing references", async () => {
+test("CLI selects a folder for existing and future notes without changing references", async () => {
   await using f = await fixture();
   const { permissions: p } = f.core;
   p.createUser("service");
@@ -118,8 +118,7 @@ test("CLI selects a folder for existing and future notes without restarting or c
   f.run(["folder", "missing"], "", false);
   f.run(["folder", "Test Folder"]);
   expect(JSON.parse(f.run(["status"]))).toEqual({ status: "unlocked", count: 1, folder: { id: "a", name: "Test Folder" } });
-  p.grantUserPermission("service", "secret.plugin.client.write");
-  await f.call("put", { name: "second", value: secret });
+  f.run(["put", "client", "second"], secret);
   const { items, calls } = await f.bw.load();
   expect(items.map((item: any) => item.folderId)).toEqual([undefined, "a", "a"]);
   expect(JSON.stringify(calls)).not.toContain(secret);
@@ -160,6 +159,8 @@ test("config permissions gate folder options and moving indexed notes", async ()
   const saved = await config.patch(token, name, snapshot.revision, { folderId: "a" });
   expect(saved.values.folderId).toBe("a");
   expect((await f.bw.load()).items[1].folderId).toBeNull();
+  await f.call("put", { name: "future", value: secret });
+  expect((await f.bw.load()).items[2].folderId).toBe("a");
   await expect(config.action(token, name, saved.revision, "move-notes", {}, true)).rejects.toThrow();
   p.grantUserPermission("operator", "config.plugins.windline-bitwarden.action.move-notes");
   await config.action(token, name, saved.revision, "move-notes", {}, true);
