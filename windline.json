@@ -1,0 +1,23 @@
+{
+  "name": "windline-bitwarden",
+  "shortname": "bitwarden",
+  "displayName": "Bitwarden",
+  "entry": "src/index.ts",
+  "provides": ["secret@1", "settings@1"],
+  "permissions": [
+    "settings.providers.windline-bitwarden.read",
+    "settings.providers.windline-bitwarden.write"
+  ],
+  "config": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "sessionFile": { "type": "string", "minLength": 1 },
+      "binary": { "type": "string", "minLength": 1 },
+      "folderId": { "type": "string", "minLength": 1 },
+      "folder": { "type": "string", "minLength": 1 },
+      "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 300000 }
+    },
+    "not": { "required": ["folder", "folderId"] }
+  }
+}
