@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PluginContext } from "@windline/sdk";
 import { createProvider } from "../src/provider";
+import { createConfigExtension } from "../src/config";
 import { vault } from "./fixture";
 import type { Config } from "../src/bitwarden";
 import { Store } from "../src/store";
@@ -89,7 +90,7 @@ test("a read racing rotation rechecks the new version without blocking hooks", a
 });
 
 test("all namespaces, expiry, binary and text survive restart without caching values locally", async () => {
-  await using f = await fixture({ folder: "Test Folder" });
+  await using f = await fixture({ folderId: "a" });
   const p = f.provider;
   const name = "shared";
   const text = "sensitive-xyz";
@@ -98,7 +99,6 @@ test("all namespaces, expiry, binary and text survive restart without caching va
   const b = await p.put(call, { name, value: binary, scope: { kind: "user", userId: "a@b" } });
   const c = await p.put(call, { name, value: "expired", expiresAt: "2001-01-01T00:00:00Z",
     scope: { kind: "plugin_user", plugin: "a.b", userId: "a@b" } });
-  await expect(f.store.setFolder("c")).rejects.toThrow("SECRET_CONFLICT");
   const { calls, items } = await f.bw.load();
   expect(items.slice(1).every((item: any) => item.folderId === "a")).toBeTrue();
   const path = join(f.dir, "index.sqlite");
@@ -129,29 +129,46 @@ test("an interrupted folder move can be retried and never changes unrelated item
   await p.put(call, { name: "second", value: "y", scope: { kind: "user", userId: "user" } });
   const before = await f.bw.load();
   await f.bw.save({ ...before, failEdit: before.items[2].id });
-  await expect(f.store.setFolder("a")).rejects.toThrow("Bitwarden CLI unavailable");
+  await expect(f.store.moveToFolder("a")).rejects.toThrow("Bitwarden CLI unavailable");
   expect((await f.store.status()).folder).toBeNull();
   const partial = await f.bw.load();
   expect(partial.items[1].folderId).toBe("a");
   await f.bw.save({ ...partial, failEdit: null });
-  await f.store.setFolder("a");
+  f.store.setFolderId("a");
+  await f.store.moveToFolder("a");
   const after = await f.bw.load();
   expect(after.items[0]).toEqual(before.items[0]);
   expect(after.items[2].folderId).toBe("a");
   expect(after.calls.filter((args: string[]) => args[0] === "edit" && args[2] === before.items[1].id)).toHaveLength(1);
-  await f.store.setFolder("--none");
+  await f.store.moveToFolder(null);
   expect((await f.bw.load()).items[2].folderId).toBeNull();
 });
 
-test("missing or ambiguous configured folders prevent creating a note", async () => {
-  for (const config of [{ folderId: "Test Folder" }, { folder: "Duplicate" }]) {
-    await using f = await fixture(config);
-    await expect(f.provider.put(call, { name: "key", value: "x" })).rejects.toMatchObject({
-      code: config.folder ? "SECRET_AMBIGUOUS" : "SECRET_NOT_FOUND",
-    });
-    expect(await f.provider.list(call)).toEqual([]);
-    expect((await f.bw.load()).items).toHaveLength(1);
-  }
+test("config exposes dynamic folders and moves only indexed notes after a committed selection", async () => {
+  await using f = await fixture();
+  await f.provider.put(call, { name: "managed", value: "private-value" });
+  const config = createConfigExtension(f.store);
+  const details = await config.describe!({ values: {}, userId: "operator" });
+  expect(details.options?.["vault-folders"]).toContainEqual({ value: null, label: "No folder" });
+  expect(details.options?.["vault-folders"]).toContainEqual({ value: "a", label: "Test Folder", description: "a" });
+  expect(details.actions?.map(({ id }) => id)).toEqual(["move-notes"]);
+  expect(JSON.stringify(details)).not.toContain("private-value");
+
+  await expect(config.action!({ id: "move-notes", input: {}, values: { folderId: "missing" }, userId: "operator" }))
+    .rejects.toThrow("SECRET_NOT_FOUND");
+  await config.action!({ id: "move-notes", input: {}, values: { folderId: "a" }, userId: "operator" });
+  const { items } = await f.bw.load();
+  expect(items[0]).toMatchObject({ id: "foreign", notes: "private" });
+  expect(items[0].folderId).toBeUndefined();
+  expect(items[1].folderId).toBe("a");
+});
+
+test("configured folder IDs are rechecked and duplicate names remain ambiguous", async () => {
+  await using f = await fixture({ folderId: "missing" });
+  await expect(f.provider.put(call, { name: "key", value: "x" })).rejects.toMatchObject({ code: "SECRET_NOT_FOUND" });
+  await expect(f.store.resolveFolder("Duplicate")).rejects.toMatchObject({ code: "SECRET_AMBIGUOUS" });
+  expect(await f.provider.list(call)).toEqual([]);
+  expect((await f.bw.load()).items).toHaveLength(1);
 });
 
 test("mismatched IDs, changed markers and shared items cannot be read, overwritten, moved or deleted", async () => {
@@ -164,7 +181,7 @@ test("mismatched IDs, changed markers and shared items cannot be read, overwritt
     const items = [before.items[0], { ...before.items[1], ...patch }];
     await f.bw.save({ items, calls: [] });
     for (const run of [() => p.get(call, { id }), () => p.delete(call, { id }),
-      () => p.rotate(call, { id, newValue: "secret" }), () => f.store.setFolder("--none")]) {
+      () => p.rotate(call, { id, newValue: "secret" }), () => f.store.moveToFolder(null)]) {
       await expect(run()).rejects.toMatchObject({ code: "SECRET_BACKEND_UNAVAILABLE" });
     }
     expect((await f.bw.load()).items).toEqual(items);

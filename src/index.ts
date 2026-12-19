@@ -1,10 +1,11 @@
 import {
-  createSettingsProvider, SETTINGS_EDITABLE_FIELDS, SETTINGS_EVENT_SCHEMAS,
-  type PluginContext, type SettingsScopeProvider, type SettingsProvider,
-  SECRET_EDITABLE_FIELDS, SECRET_MAX_VALUE_BYTES, SecretError,
+  type ConfigExtension, type PluginContext,
+  SECRET_MAX_VALUE_BYTES, SecretError,
   type PluginDefinition, type PluginRunInvocation, type SecretScopeProvider,
 } from "@windline/sdk";
+import { createConfigExtension } from "./config";
 import { eventSchemas, fail } from "./contract";
+import type { Config } from "./bitwarden";
 import { createProvider } from "./provider";
 import { Store } from "./store";
 
@@ -33,6 +34,19 @@ async function readValue() {
   return value;
 }
 
+async function setFolder(context: PluginContext, store: Store, token: string, selector?: string) {
+  const current = await context.config.describe(token, context.name);
+  if (selector === undefined) {
+    await context.config.action(token, context.name, current.revision, "move-notes", {}, true);
+  } else {
+    const folderId = await store.resolveFolder(selector);
+    const updated = await context.config.patch(token, context.name, current.revision, { folderId });
+    await context.config.action(token, context.name, updated.revision, "move-notes", {}, true);
+  }
+  const status = await store.status();
+  console.log(JSON.stringify({ folder: status.folder ?? null, count: status.count }));
+}
+
 async function runCli(store: Store, { args, context, userId, token }: PluginRunInvocation) {
   if (userId !== "root" || context.tokens.verify(token).userId !== "root") fail("SECRET_PERMISSION_DENIED");
   const admin = createProvider(context, store, true);
@@ -45,7 +59,7 @@ async function runCli(store: Store, { args, context, userId, token }: PluginRunI
   } else if (command === "folders" && args.length === 1) {
     console.log(JSON.stringify(await store.folders(), null, 2));
   } else if (command === "folder" && args.length <= 2) {
-    console.log(JSON.stringify(await store.setFolder(arg)));
+    await setFolder(context, store, token, arg);
   } else if (command === "put" && args.length === 3) {
     const { id } = await admin.put(call, {
       name, scope: { kind: "plugin", plugin: arg }, value: await readValue(), ifNotExists: true,
@@ -66,45 +80,15 @@ async function runCli(store: Store, { args, context, userId, token }: PluginRunI
   return 0;
 }
 
-function openSettings(context: PluginContext, store: Store) {
-  return createSettingsProvider(context, {
-    title: "Bitwarden",
-    async items() {
-      const configured = context.config.folderId ?? context.config.folder;
-      if (configured) return [{
-        kind: "display", type: "text", id: "managed", label: "Folder set in config.toml", text: String(configured),
-      }];
-      try {
-        const { selected, folders } = await store.folderOptions();
-        const options = folders.map(({ id, name }) => ({ value: id, label: name, description: id }));
-        const missing = selected && !folders.some(f => f.id === selected);
-        return [{
-          kind: "input", mode: "configured", type: "select", id: "folder", label: "Vault folder",
-          description: "Saving moves all existing Windline notes and sets the folder for new secrets.",
-          options: [
-            { value: "--none", label: "No folder" },
-            ...(missing ? [{ value: selected, label: "Folder unavailable", disabled: true }] : []),
-            ...options,
-          ],
-          value: selected ?? "--none",
-        }];
-      } catch {
-        return [{
-          kind: "display", type: "notice", tone: "warning", id: "unavailable", label: "Vault unavailable",
-          text: "Check the Bitwarden CLI session and refresh to choose a folder.",
-        }];
-      }
-    },
-    async commit(patch) {
-      if (Object.hasOwn(patch, "folder")) await store.setFolder(String(patch.folder ?? "--none"), true);
-    },
-  });
-}
-
-let active: { store: Store; provider: SecretScopeProvider; settings: SettingsProvider } | undefined;
+let active: { store: Store; provider: SecretScopeProvider; config: ConfigExtension; stopConfig: () => void } | undefined;
 function runtime() {
   return active ?? fail("SECRET_BACKEND_UNAVAILABLE");
 }
+
+const config: ConfigExtension = {
+  describe: query => runtime().config.describe!(query),
+  action: invocation => runtime().config.action!(invocation),
+};
 
 const secrets: SecretScopeProvider = {
   describe: call => runtime().provider.describe!(call),
@@ -116,29 +100,27 @@ const secrets: SecretScopeProvider = {
   delete: (call, input) => runtime().provider.delete(call, input),
 };
 
-const settings: SettingsScopeProvider = {
-  open: (call, input) => runtime().settings.scope.open(call, input),
-  refresh: (call, input) => runtime().settings.scope.refresh(call, input),
-  change: (call, input) => runtime().settings.scope.change(call, input),
-  save: (call, input) => runtime().settings.scope.save(call, input),
-  discard: (call, input) => runtime().settings.scope.discard(call, input),
-  action: (call, input) => runtime().settings.scope.action(call, input),
-  close: (call, input) => runtime().settings.scope.close(call, input),
-};
-
 export default {
-  scopes: { "secret@1": secrets, "settings@1": settings },
-  eventSchemas: { ...eventSchemas, ...SETTINGS_EVENT_SCHEMAS },
-  editableFields: { ...SECRET_EDITABLE_FIELDS, ...SETTINGS_EDITABLE_FIELDS },
+  config,
+  scopes: { "secret@1": secrets },
+  eventSchemas,
   init(context) {
-    const store = new Store(context.dataDir, context.config);
-    active = { store, provider: createProvider(context, store), settings: openSettings(context, store) };
+    const store = new Store(context.dataDir, context.config.get() as unknown as Config);
+    const stopConfig = context.config.onChange(next => {
+      store.setFolderId(typeof next.folderId === "string" ? next.folderId : undefined);
+    });
+    active = {
+      store,
+      provider: createProvider(context, store),
+      config: createConfigExtension(store),
+      stopConfig,
+    };
   },
   async unload() {
-    active?.settings.dispose();
-    const store = active?.store;
+    const current = active;
     active = undefined;
-    await store?.close();
+    current?.stopConfig();
+    await current?.store.close();
   },
   async run(invocation) {
     try { return await runCli(runtime().store, invocation); }
@@ -148,9 +130,7 @@ export default {
         return 1;
       }
       if (error instanceof SecretError && invocation.args[0] === "folder") {
-        console.error(error.code === "SECRET_CONFLICT"
-          ? "Folder is managed in config.toml. Run folder without an argument to apply it."
-          : "Choose an existing, unique folder. Run folders to see IDs.");
+        console.error("Choose an existing, unique folder. Run folders to see IDs.");
         return 1;
       }
       throw error;

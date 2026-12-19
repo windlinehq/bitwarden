@@ -21,7 +21,7 @@ async function fixture() {
   await symlink(root, join(home, "plugins", name), "dir");
   const client = join(home, "plugins", "client");
   await Bun.write(join(client, "windline.json"), JSON.stringify({
-    name: "client", entry: "index.ts", require: ["secret@1", "settings@1"],
+    name: "client", entry: "index.ts", require: ["secret@1"],
     hooks: ["SecretRead", "SecretWrite", "SecretDelete", "SecretRotated"].map(event => "secret@1:" + event),
   }));
   const path = join(client, "index.ts");
@@ -137,28 +137,36 @@ test("CLI selects a folder for existing and future notes without restarting or c
   await expect(f.call("get", { id })).rejects.toThrow("SECRET_NOT_FOUND");
 }, 15000);
 
-test("Settings gates folder names and moves notes only on save", async () => {
+test("config permissions gate folder options and moving indexed notes", async () => {
   await using f = await fixture();
   const { permissions: p, tokens } = f.core;
   p.createUser("operator");
   p.attachPrincipal("plugin:client", "operator");
   const { token } = tokens.mint({ userId: "operator" });
-  const { delegation } = tokens.signDelegation({ token, plugin: name });
-  const settings = async (method: string, input = {}) =>
-    await f.state.context.scopes.call("settings@1", name, method, { ...input, delegation }) as any;
-  expect(await settings("open")).toMatchObject({ ok: false, code: "DENIED" });
-  p.grantUserPermission("operator", "settings.providers.windline-bitwarden.*");
+  const config = f.state.context.config;
+  await expect(config.describe(token, name)).rejects.toThrow();
+  p.grantUserPermission("operator", "config.plugins.windline-bitwarden.read");
+  p.grantUserPermission("operator", "config.plugins.windline-bitwarden.write");
   p.grantUserPermission("operator", "secret.plugin.client.write");
   await f.call("put", { name: "key", value: secret });
-  const { snapshot } = await settings("open");
-  const change = { sessionId: snapshot.sessionId, revision: snapshot.revision,
-    inputId: "folder", mode: "configured", op: "set", value: "a" };
-  expect(snapshot.items[0].options[1]).toMatchObject({ label: "Test Folder", value: "a" });
-  const draft = await settings("change", change);
-  expect(draft.ok).toBeTrue();
+  const snapshot = await config.describe(token, name);
+  expect(snapshot.options?.["vault-folders"]).toContainEqual({ value: "a", label: "Test Folder", description: "a" });
+  expect((snapshot.schema.properties as Record<string, unknown>)?.folderId).toMatchObject({
+    "x-windline": { editable: true, live: true, options: "vault-folders" },
+  });
+  expect(JSON.stringify(snapshot)).not.toContain(secret);
+  expect(snapshot.values).not.toHaveProperty("binary");
+  expect(snapshot.values).not.toHaveProperty("sessionFile");
+  const saved = await config.patch(token, name, snapshot.revision, { folderId: "a" });
+  expect(saved.values.folderId).toBe("a");
   expect((await f.bw.load()).items[1].folderId).toBeNull();
-  const saved = await settings("save", { sessionId: snapshot.sessionId, revision: draft.snapshot.revision });
-  expect(saved.ok).toBeTrue();
-  expect(JSON.stringify(saved)).not.toContain(secret);
+  await expect(config.action(token, name, saved.revision, "move-notes", {}, true)).rejects.toThrow();
+  p.grantUserPermission("operator", "config.plugins.windline-bitwarden.action.move-notes");
+  await config.action(token, name, saved.revision, "move-notes", {}, true);
+  expect((await f.bw.load()).items[1].folderId).toBe("a");
+
+  const current = await config.describe(token, name);
+  const stale = await config.patch(token, name, current.revision, { folderId: "missing" });
+  await expect(config.action(token, name, stale.revision, "move-notes", {}, true)).rejects.toThrow("Unknown or unavailable config action");
   expect((await f.bw.load()).items[1].folderId).toBe("a");
 });

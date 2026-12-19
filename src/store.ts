@@ -26,7 +26,7 @@ export class Store {
     this.db.exec(`
       PRAGMA busy_timeout = 5000;
       PRAGMA synchronous = FULL;
-      CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), folderId TEXT);
+      DROP TABLE IF EXISTS settings;
       CREATE TABLE IF NOT EXISTS secrets (
         id TEXT PRIMARY KEY, scope TEXT NOT NULL, name TEXT NOT NULL,
         metadata TEXT NOT NULL, itemId TEXT NOT NULL UNIQUE, UNIQUE(scope, name)
@@ -60,18 +60,16 @@ export class Store {
     return task;
   }
 
-  private selectedId() {
-    return this.db.query<{ folderId: string | null }, []>("SELECT folderId FROM settings").get()?.folderId;
+  setFolderId(folderId?: string) {
+    this.bw.setFolderId(folderId);
   }
 
   folderOptions() {
-    return this.run(async () => ({ folders: await this.bw.folders(), selected: this.selectedId() }));
+    return this.run(async () => ({ folders: await this.bw.folders(), selected: this.bw.configuredFolderId ?? null }));
   }
 
   private async target() {
-    const { folder, folderId } = this.bw.config;
-    if (folder) return this.bw.folder(folder);
-    const id = folderId ?? this.selectedId();
+    const id = this.bw.configuredFolderId;
     return id ? this.bw.folder(id, true) : null;
   }
 
@@ -87,12 +85,15 @@ export class Store {
     return this.run(() => this.bw.folders());
   }
 
-  setFolder(selector?: string, byId = false) {
+  resolveFolder(selector: string) {
+    return this.run(async () => selector === "--none" ? null : (await this.bw.folder(selector)).id);
+  }
+
+  moveToFolder(folderId: string | null) {
     return this.run(async () => {
-      if (selector !== undefined && (this.bw.config.folder || this.bw.config.folderId)) fail("SECRET_CONFLICT");
-      const folder = selector === undefined ? await this.target() :
-        selector === "--none" ? null : await this.bw.folder(selector, byId);
-      const folderId = folder?.id ?? null;
+      // Recheck the dynamic destination at action time. Folder lists can change
+      // between describe() and the action, and drafts are untrusted.
+      const folder = folderId === null ? null : await this.bw.folder(folderId, true);
       const rows = this.db.query<Row, []>("SELECT metadata, itemId FROM secrets").all();
       // Bitwarden cannot move a batch atomically. Moves are idempotent, so a
       // retry after interruption skips notes already in the destination.
@@ -101,7 +102,6 @@ export class Store {
         const note = await this.bw.get(row.itemId, metadata);
         await this.bw.move(note, metadata, folderId);
       }
-      if (selector !== undefined) this.db.run("INSERT OR REPLACE INTO settings VALUES (1, ?)", [folderId]);
       return { folder, count: rows.length };
     });
   }

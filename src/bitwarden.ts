@@ -9,7 +9,6 @@ export interface Config {
   binary?: string;
   sessionFile?: string;
   timeoutMs?: number;
-  folder?: string;
   folderId?: string;
 }
 
@@ -92,7 +91,19 @@ async function session(path: string) {
 }
 
 export class Bitwarden {
-  constructor(readonly config: Config) {}
+  private folderId?: string;
+
+  constructor(readonly config: Config) {
+    this.folderId = config.folderId;
+  }
+
+  setFolderId(folderId?: string) {
+    this.folderId = folderId;
+  }
+
+  get configuredFolderId() {
+    return this.folderId;
+  }
 
   // Never pass a value or session on the command line, and never forward
   // subprocess errors, stdout or stderr to Windline's hooks or diagnostics.

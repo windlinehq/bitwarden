@@ -1,6 +1,6 @@
 # windline-bitwarden
 
-A Windline `secret@1` provider for the [Bitwarden Password Manager CLI](https://bitwarden.com/help/cli/). Each secret lives in one personal Secure Note. Choose a vault folder in **Settings → Bitwarden** or from the Windline CLI.
+A Windline `secret@1` provider for the [Bitwarden Password Manager CLI](https://bitwarden.com/help/cli/). Each secret lives in one personal Secure Note. The default vault folder is stored in Windline's `config.toml` and can be selected in the plugin's configuration view or from the Windline CLI.
 
 ## Install
 
@@ -33,7 +33,9 @@ sessionFile = "/run/user/1000/windline-bw-session"
 
 ## Choose the folder
 
-Create the desired folder in Bitwarden first. In **Settings → Bitwarden → Vault folder**, select it and save. Alternatively, list the choices and select by ID or exact, unique name.
+Create the desired folder in Bitwarden first. In the Bitwarden plugin configuration, select **Vault folder** and save. The selection applies immediately to new secrets. To move existing Windline notes, run the **Move existing notes** configuration action after saving. The action rechecks the destination against the current vault folders.
+
+Alternatively, the CLI can set the configured folder and move existing notes in one command. It accepts an ID or an exact, unique name.
 
 ```sh
 windline plugin bitwarden folders
@@ -41,13 +43,13 @@ windline plugin bitwarden folder "Windline"
 windline plugin bitwarden status
 ```
 
-This moves all notes managed by this Windline home, including expired and user-scoped secrets. It preserves references, versions and values, and saves the destination by ID for future writes. Choose **No folder** or run `windline plugin bitwarden folder --none` to remove the assignment. Other vault items and secrets in other providers are untouched.
+This writes the selected folder ID to `[windline-bitwarden].folderId` in `config.toml`, then moves all notes managed by this Windline home, including expired and user-scoped secrets. It preserves references, versions and values. Choose **No folder** or run `windline plugin bitwarden folder --none` to remove the assignment and move managed notes out of folders. Other vault items and secrets in other providers are untouched. Running `windline plugin bitwarden folder` without an argument retries the move to the currently configured folder.
 
-Moves run one note at a time and can block other operations. If interrupted, some notes may already have moved. The previous selection stays active until the batch succeeds. Repeat the selection to finish. A missing destination blocks writes. Choose another folder or restore it and sync.
+Moves run one note at a time and can block other operations. If interrupted, some notes may already have moved. Repeat the action or CLI selection to finish; already moved notes are skipped. A missing destination blocks new writes. Choose another folder or restore the destination and sync.
 
-For an operator-managed destination, set either `folderId` or `folder` in `[windline-bitwarden]` in `config.toml`. Prefer the ID to tolerate renames. Restart the runtime to apply it to future writes and run `windline plugin bitwarden folder` without arguments to move existing notes. The config overrides the saved selection and makes the picker read-only.
+For an operator-managed destination, set `folderId` in `[windline-bitwarden]` in `config.toml`. Use the folder ID so renames do not change the selection. Folder changes are live after the config commit. Run `windline plugin bitwarden folder` to move existing notes after a manual edit.
 
-Settings clients and their users need `settings.providers.windline-bitwarden.read` to see folder names and `settings.providers.windline-bitwarden.write` to change the destination. Grant these to trusted operators only.
+Clients need `config.plugins.windline-bitwarden.read` to see folder names, `config.plugins.windline-bitwarden.write` to change the selection, and `config.plugins.windline-bitwarden.action.move-notes` to move existing notes. Grant these permissions only to trusted operators. The Bitwarden CLI path and session file remain operator-only configuration and are not returned in client configuration values or descriptions.
 
 ## Give a plugin a secret
 
@@ -78,7 +80,7 @@ windline plugin bitwarden delete "$id"
 - Supports `describe`, `put`, `get`, `getMetadata`, `list`, `rotate` and `delete`. Use an ID alone or a name with an optional scope. The default is the calling plugin. Permissions follow the SDK's `secretPermissions.forScope` for plugin, user and plugin-user namespaces. Both metadata methods require list permission.
 - SDK `put` replaces by name unless `ifNotExists` is true. CLI `put` always creates. Rotation edits the item in place, supports `expectedVersion` and retains the existing expiry by default. Only the current version is available. Deletion uses normal Bitwarden trash behavior.
 - Ordinary text goes in Notes. Binary, long and whitespace-sensitive values use base64 with overflow in hidden custom fields on the same note. The SDK limit is 65,536 UTF-8 or decoded binary bytes. Only `get` returns a value. Hooks can cancel reads, writes and deletes. Events contain metadata only.
-- The private index at `$WINDLINE_HOME/data/windline-bitwarden/index.sqlite` holds metadata, Bitwarden item IDs and folder selection. Keep this file with the Windline home and back it up. Metadata remains available while the vault is locked. Keep sensitive data out of names, labels and descriptions.
+- The private index at `$WINDLINE_HOME/data/windline-bitwarden/index.sqlite` holds metadata and Bitwarden item IDs. Folder configuration lives only in `config.toml`. Keep the index with the Windline home and back it up. Metadata remains available while the vault is locked. Keep sensitive data out of names, labels and descriptions.
 - Manage these notes through Windline. The index and vault are separate stores. A crash or timeout during a remote write can leave an unindexed note or mismatched versions. The provider rejects unexpected item IDs, types, markers and versions. Check the vault and index before retrying an uncertain write. Use one Windline home per set of notes.
 
 ## Development
