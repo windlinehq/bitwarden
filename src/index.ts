@@ -5,7 +5,7 @@ import {
 } from "@windline/sdk";
 import { createConfigExtension } from "./config";
 import { eventSchemas, fail } from "./contract";
-import type { Config } from "./bitwarden";
+import type { Config, Folder } from "./bitwarden";
 import { createProvider } from "./provider";
 import { Store } from "./store";
 
@@ -36,15 +36,66 @@ async function readValue() {
 
 async function setFolder(context: PluginContext, store: Store, token: string, selector?: string) {
   const current = await context.config.describe(token, context.name);
+  const vaultOptions = current.options?.["vault-folders"];
+  const availableFolders: Folder[] | null =
+    !current.displays?.length && Array.isArray(vaultOptions)
+      ? vaultOptions
+          .filter((opt): opt is { value: string; label: string; disabled?: boolean } =>
+            typeof opt.value === "string" && !opt.disabled)
+          .map(({ value, label }) => ({ id: value, name: label }))
+      : null;
+
+  let resolvedKnown = false;
+  let folder: Folder | null = null;
+
   if (selector === undefined) {
     await context.config.action(token, context.name, current.revision, "move-notes", {}, true);
+    const configuredId = typeof current.values.folderId === "string" ? current.values.folderId : null;
+    if (availableFolders !== null) {
+      if (configuredId === null) {
+        resolvedKnown = true;
+        folder = null;
+      } else {
+        const match = availableFolders.find(f => f.id === configuredId);
+        if (match) {
+          resolvedKnown = true;
+          folder = match;
+        }
+      }
+    }
   } else {
-    const folderId = await store.resolveFolder(selector);
+    let folderId: string | null;
+    if (selector === "--none") {
+      folderId = null;
+      resolvedKnown = availableFolders !== null;
+      folder = null;
+    } else if (availableFolders !== null) {
+      const exact = availableFolders.find(f => f.id === selector);
+      if (exact) {
+        folderId = exact.id;
+        resolvedKnown = true;
+        folder = exact;
+      } else {
+        const matches = availableFolders.filter(f => f.name === selector);
+        if (matches.length > 1) fail("SECRET_AMBIGUOUS");
+        if (!matches.length) fail("SECRET_NOT_FOUND");
+        folderId = matches[0].id;
+        resolvedKnown = true;
+        folder = matches[0];
+      }
+    } else {
+      folderId = await store.resolveFolder(selector);
+    }
     const updated = await context.config.patch(token, context.name, current.revision, { folderId });
     await context.config.action(token, context.name, updated.revision, "move-notes", {}, true);
   }
-  const status = await store.status();
-  console.log(JSON.stringify({ folder: status.folder ?? null, count: status.count }));
+
+  if (resolvedKnown) {
+    console.log(JSON.stringify({ folder, count: await store.count() }));
+  } else {
+    const status = await store.status();
+    console.log(JSON.stringify({ folder: status.folder ?? null, count: status.count }));
+  }
 }
 
 async function runCli(store: Store, { args, context, userId, token }: PluginRunInvocation) {
