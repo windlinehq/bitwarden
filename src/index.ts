@@ -6,19 +6,9 @@ import {
 import { createConfigExtension } from "./config";
 import { eventSchemas, fail } from "./contract";
 import type { Config, Folder } from "./bitwarden";
+import { registerCli } from "./cli";
 import { createProvider } from "./provider";
 import { Store } from "./store";
-
-const usage = `Usage
-  windline plugin bitwarden status
-  windline plugin bitwarden folders
-  windline plugin bitwarden folder [<id-or-name>|--none]
-  windline plugin bitwarden put <plugin> <name> < value.txt
-  windline plugin bitwarden list <plugin>
-  windline plugin bitwarden rotate <id> < value.txt
-  windline plugin bitwarden delete <id>
-
-Put creates a new secret. Use rotate to replace it. Values come from redirected UTF-8 stdin.`;
 
 async function readValue() {
   if (process.stdin.isTTY) throw new Error("Redirect the secret into stdin.");
@@ -34,7 +24,7 @@ async function readValue() {
   return value;
 }
 
-async function setFolder(context: PluginContext, store: Store, token: string, selector?: string) {
+async function setFolder(context: PluginContext, store: Store, token: string, selector?: string): Promise<{ folder: Folder | null; count: number }> {
   const current = await context.config.describe(token, context.name);
   const vaultOptions = current.options?.["vault-folders"];
   const availableFolders: Folder[] | null =
@@ -91,44 +81,35 @@ async function setFolder(context: PluginContext, store: Store, token: string, se
   }
 
   if (resolvedKnown) {
-    console.log(JSON.stringify({ folder, count: await store.count() }));
-  } else {
-    const status = await store.status();
-    console.log(JSON.stringify({ folder: status.folder ?? null, count: status.count }));
+    return { folder, count: await store.count() };
   }
+  const status = await store.status();
+  return { folder: status.folder ?? null, count: status.count };
 }
 
-async function runCli(store: Store, { args, context, userId, token }: PluginRunInvocation) {
+async function runCli(store: Store, invocation: PluginRunInvocation) {
+  const { args, context, userId, token, cli } = invocation;
   if (userId !== "root" || context.tokens.verify(token).userId !== "root") fail("SECRET_PERMISSION_DENIED");
   const admin = createProvider(context, store, true);
   const call = { caller: "root" };
-  const [command, arg, name] = args;
-  if (!args.length || command === "--help") {
-    console.log(usage);
-  } else if (command === "status" && args.length === 1) {
-    console.log(JSON.stringify(await store.status()));
-  } else if (command === "folders" && args.length === 1) {
-    console.log(JSON.stringify(await store.folders(), null, 2));
-  } else if (command === "folder" && args.length <= 2) {
-    await setFolder(context, store, token, arg);
-  } else if (command === "put" && args.length === 3) {
-    const { id } = await admin.put(call, {
-      name, scope: { kind: "plugin", plugin: arg }, value: await readValue(), ifNotExists: true,
-    });
-    console.log(`secret:${id}:${context.name}`);
-  } else if (command === "list" && args.length === 2) {
-    console.log(JSON.stringify(await admin.list(call, { scope: { kind: "plugin", plugin: arg } }), null, 2));
-  } else if (command === "rotate" && args.length === 2) {
-    const { version } = await admin.rotate(call, { id: arg, newValue: await readValue() });
-    console.log(`Rotated to version ${version}.`);
-  } else if (command === "delete" && args.length === 2) {
-    const { deleted } = await admin.delete(call, { id: arg });
-    console.log(deleted ? "Deleted." : "No such secret.");
-  } else {
-    console.error(usage);
-    return 2;
-  }
-  return 0;
+  return registerCli({
+    status: () => store.status(),
+    folders: () => store.folders(),
+    folder: selector => setFolder(context, store, token, selector),
+    async put(plugin, name) {
+      const { id } = await admin.put(call, {
+        name, scope: { kind: "plugin", plugin }, value: await readValue(), ifNotExists: true,
+      });
+      return `secret:${id}:${context.name}`;
+    },
+    async list(plugin) { return admin.list(call, { scope: { kind: "plugin", plugin } }); },
+    async rotate(id) {
+      return (await admin.rotate(call, { id, newValue: await readValue() })).version;
+    },
+    async delete(id) {
+      return (await admin.delete(call, { id })).deleted;
+    },
+  })(args, cli);
 }
 
 let active: { store: Store; provider: SecretScopeProvider; config: ConfigExtension; stopConfig: () => void } | undefined;
@@ -176,14 +157,21 @@ export default {
   async run(invocation) {
     try { return await runCli(runtime().store, invocation); }
     catch (error) {
+      const cli = invocation.cli;
+      if (cli?.isCancelled(error)) return cli.printError(error);
       if (error instanceof SecretError && error.code === "SECRET_BACKEND_UNAVAILABLE") {
-        console.error("Bitwarden unavailable. Check bw, BW_SESSION and the vault contents. Run status to check the session.");
+        const message = "Bitwarden unavailable. Check bw, BW_SESSION and the vault contents. Run status to check the session.";
+        if (cli) cli.io.err(cli.ui.color ? cli.ui.pc.red(cli.terminalLine(message)) : message);
+        else console.error(message);
         return 1;
       }
       if (error instanceof SecretError && invocation.args[0] === "folder") {
-        console.error("Choose an existing, unique folder. Run folders to see IDs.");
+        const message = "Choose an existing, unique folder. Run folders to see IDs.";
+        if (cli) cli.io.err(cli.ui.color ? cli.ui.pc.red(cli.terminalLine(message)) : message);
+        else console.error(message);
         return 1;
       }
+      if (cli) return cli.printError(error);
       throw error;
     }
   },
