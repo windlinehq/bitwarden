@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { SecretError, type SecretMetadata, type SecretValue } from "@windline/sdk";
-import { decode, fail } from "./contract";
+import { canonicalBase64ByteLength, decode, fail } from "./contract";
 
 export interface Config {
   binary?: string;
@@ -27,6 +27,7 @@ type Note = {
 const marker = "windline@1";
 const unavailable = () => fail("SECRET_BACKEND_UNAVAILABLE");
 const validId = (id: unknown): id is string => typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(id);
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 // Keep ordinary keys readable in the Notes box. For binary, whitespace-sensitive
 // or long values, split base64 across the same item's note and hidden fields.
@@ -65,11 +66,11 @@ function checkNote(raw: unknown, metadata: SecretMetadata, itemId?: string): Not
 
 export function readValue(note: Note): SecretValue {
   if (note.fields[0].value.split(":")[2] === "text") return note.notes;
-  const data = note.notes + note.fields.slice(1).map(field => field.value).join("");
+  let data = note.notes;
+  for (let i = 1; i < note.fields.length; i++) data += note.fields[i].value;
+  if (canonicalBase64ByteLength(data) < 0) return unavailable();
   try {
-    const bytes = Buffer.from(data, "base64");
-    if (bytes.toString("base64") !== data) return unavailable();
-    return decode(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    return decode(utf8Decoder.decode(Buffer.from(data, "base64")));
   } catch { return unavailable(); }
 }
 
