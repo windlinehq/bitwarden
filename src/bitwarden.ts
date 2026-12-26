@@ -13,6 +13,8 @@ export interface Config {
 }
 
 export type Folder = { id: string; name: string };
+export const DEFAULT_TIMEOUT_MS = 30000;
+export const MAX_SESSION_FILE_BYTES = 4096;
 type Field = { type: number; name: string; value: string };
 type Note = {
   id: string;
@@ -26,7 +28,7 @@ type Note = {
 
 const marker = "windline@1";
 const unavailable = () => fail("SECRET_BACKEND_UNAVAILABLE");
-const validId = (id: unknown): id is string => typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(id);
+export const validId = (id: unknown): id is string => typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(id);
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 // Keep ordinary keys readable in the Notes box. For binary, whitespace-sensitive
@@ -84,7 +86,7 @@ async function session(path: string) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await file.stat();
-    if (!info.isFile() || info.size > 4096 || (process.platform !== "win32" && (info.mode & 0o077))) return unavailable();
+    if (!info.isFile() || info.size > MAX_SESSION_FILE_BYTES || (process.platform !== "win32" && (info.mode & 0o077))) return unavailable();
     const key = (await file.readFile("utf8")).trim();
     if (!key || /[\s\0]/.test(key)) return unavailable();
     return key;
@@ -115,7 +117,7 @@ export class Bitwarden {
     return new Promise((resolve, reject) => {
       const failed = () => reject(new SecretError("SECRET_BACKEND_UNAVAILABLE", "Bitwarden CLI unavailable"));
       const child = execFile(this.config.binary ?? "bw", [...args, "--nointeraction"], {
-        env, timeout: this.config.timeoutMs ?? 30000, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024,
+        env, timeout: this.config.timeoutMs ?? DEFAULT_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024,
       }, (error, stdout) => {
         if (error) return failed();
         try { resolve(args[0] === "delete" ? undefined : JSON.parse(stdout)); }

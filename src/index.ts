@@ -1,13 +1,14 @@
 import {
   type ConfigExtension, type PluginContext,
   SECRET_MAX_VALUE_BYTES, SecretError,
-  type PluginDefinition, type PluginRunInvocation, type SecretScopeProvider,
+  type PluginDefinition, type SecretScopeProvider,
 } from "@windline/sdk";
 import { createConfigExtension } from "./config";
 import { eventSchemas, fail } from "./contract";
 import type { Config, Folder } from "./bitwarden";
 import { registerCli } from "./cli";
 import { createProvider } from "./provider";
+import { setupBitwarden, type SetupInvocation } from "./setup";
 import { Store } from "./store";
 
 async function readValue() {
@@ -87,12 +88,13 @@ async function setFolder(context: PluginContext, store: Store, token: string, se
   return { folder: status.folder ?? null, count: status.count };
 }
 
-async function runCli(store: Store, invocation: PluginRunInvocation) {
+async function runCli(store: Store, invocation: SetupInvocation) {
   const { args, context, userId, token, cli } = invocation;
   if (userId !== "root" || context.tokens.verify(token).userId !== "root") fail("SECRET_PERMISSION_DENIED");
   const admin = createProvider(context, store, true);
   const call = { caller: "root" };
   return registerCli({
+    setup: host => setupBitwarden(invocation, host),
     status: () => store.status(),
     folders: () => store.folders(),
     folder: selector => setFolder(context, store, token, selector),

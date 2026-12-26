@@ -19,13 +19,15 @@
         "type": "string",
         "minLength": 1,
         "title": "Session file",
-        "description": "Private file containing the unlocked Bitwarden CLI session."
+        "description": "Private file containing the unlocked Bitwarden CLI session.",
+        "x-windline": { "setup": true }
       },
       "binary": {
         "type": "string",
         "minLength": 1,
         "title": "Bitwarden CLI path",
-        "description": "Path to the bw executable."
+        "description": "Path to the bw executable.",
+        "x-windline": { "setup": true }
       },
       "folderId": {
         "type": "string",
@@ -45,7 +47,8 @@
         "minimum": 1000,
         "maximum": 300000,
         "title": "Command timeout",
-        "description": "Maximum time to wait for each Bitwarden CLI command in milliseconds."
+        "description": "Maximum time to wait for each Bitwarden CLI command in milliseconds.",
+        "x-windline": { "setup": true }
       }
     }
   }

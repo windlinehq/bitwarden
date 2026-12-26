@@ -1,8 +1,8 @@
 import { vault } from "./fixture";
 import { expect, test } from "bun:test";
-import { ensureHome, startCore } from "@windline/core";
+import { createPluginCliHost, ensureHome, startCore } from "@windline/core";
 import type { PluginContext, SecretMetadata } from "@windline/sdk";
-import { mkdtempDisposable, symlink } from "node:fs/promises";
+import { mkdtempDisposable, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -12,7 +12,7 @@ const cli = resolve(root, "../core/bin/windline.ts");
 const secret = "sensitive-xyz";
 const replacement = "sensitive-abc";
 
-async function fixture() {
+async function fixture(cliInvocation = false) {
   const temp = await mkdtempDisposable(join(tmpdir(), "bitwarden-home-"));
   const home = temp.path;
   await ensureHome(home);
@@ -37,7 +37,7 @@ async function fixture() {
                "secret@1:SecretDelete": observe, "secret@1:SecretRotated": observe },
     };
   `);
-  const core = await startCore({ home, log() {} });
+  const core = await startCore({ home, cliInvocation, log() {} });
   expect(core.rejected).toEqual([]);
   const state: { events: unknown[]; block?: string; context: PluginContext } = (await import(path)).state;
   const call = (method: string, input: unknown) => state.context.scopes.call("secret@1", name, method, input);
@@ -55,6 +55,68 @@ async function fixture() {
     core, state, call, run, home, bw,
     async [Symbol.asyncDispose]() { await core.stop(); await temp[Symbol.asyncDispose](); },
   };
+}
+
+for (const stale of [false, true]) {
+  test(`setup ${stale ? "rejects a stale revision" : "saves confirmed settings without opening the vault"}`, async () => {
+    await using f = await fixture(true);
+    const configPath = join(f.home, "config.toml");
+    const original = await Bun.file(configPath).text();
+    const sessionFile = join(f.home, "session");
+    await writeFile(sessionFile, "fixture-session-contents", { mode: 0o600 });
+    const p = f.core.permissions;
+    if (stale) {
+      p.createUser("bitwarden-service");
+      p.attachPrincipal(`plugin:${name}`, "bitwarden-service");
+    }
+    const output: string[] = [];
+    let approve = false;
+    let prompts = 0;
+    const host = createPluginCliHost({
+      interactive: true,
+      io: { out: line => output.push(line), err: line => output.push(line) },
+      prompts: {
+        async text(_message, options) {
+          const position = prompts++ % 4;
+          if (position === 0) expect(options?.initialValue).toBe(f.bw.binary);
+          return [f.bw.binary, sessionFile, "12000", "a"][position]!;
+        },
+        async confirm(_message, initialValue) {
+          expect(initialValue).toBe(false);
+          if (approve && stale) await Bun.write(configPath, `${original}\nfolderId = "b"\n`);
+          return approve;
+        },
+        async select() { throw new Error("Unexpected select prompt"); },
+        async multiselect() { throw new Error("Unexpected multiselect prompt"); },
+        async password() { throw new Error("Unexpected credential prompt"); },
+      },
+    });
+    expect(await f.core.runPlugin(name, ["setup"], { ...host, interactive: false })).toBe(2);
+    expect(await f.core.runPlugin(name, ["setup", "--json"], host)).toBe(2);
+    expect(prompts).toBe(0);
+    if (stale) {
+      expect(await f.core.runPlugin(name, ["setup"], host)).toBe(1);
+      expect(output.join("\n")).toContain("Grant the service user");
+      for (const operation of ["read", "write"]) {
+        p.grantUserPermission("bitwarden-service", `config.plugins.${name}.${operation}`);
+      }
+    }
+    expect(await f.core.runPlugin(name, ["setup"], host)).toBe(0);
+    expect(await Bun.file(configPath).text()).toBe(original);
+    approve = true;
+    expect(await f.core.runPlugin(name, ["setup"], host)).toBe(stale ? 1 : 0);
+    const result = await Bun.file(configPath).text();
+    if (stale) {
+      expect(result).toBe(`${original}\nfolderId = "b"\n`);
+      expect(output.join("\n")).toContain("revision is stale");
+    } else {
+      expect(result).toContain('folderId = "a"');
+      expect(result).toContain(`sessionFile = ${JSON.stringify(sessionFile)}`);
+      expect(result).toContain("timeoutMs = 12000");
+    }
+    expect((await f.bw.load()).calls).toEqual([]);
+    expect(output.join("\n")).not.toContain("fixture-session-contents");
+  });
 }
 
 test("Core permissions use the stored scope, hooks can cancel, and events are redacted", async () => {

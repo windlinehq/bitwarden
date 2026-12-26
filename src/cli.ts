@@ -2,6 +2,7 @@ import type { CliDocSpec, PluginCliHost } from "@windline/sdk";
 import type { Folder } from "./bitwarden";
 
 export interface BitwardenCliActions {
+  setup(cli: PluginCliHost): Promise<number>;
   status(): Promise<unknown>;
   folders(): Promise<readonly Folder[]>;
   folder(selector?: string): Promise<{ folder: Folder | null; count: number }>;
@@ -11,7 +12,7 @@ export interface BitwardenCliActions {
   delete(id: string): Promise<boolean>;
 }
 
-const commands = ["status", "folders", "folder", "put", "list", "rotate", "delete"] as const;
+const commands = ["setup", "status", "folders", "folder", "put", "list", "rotate", "delete"] as const;
 type Command = typeof commands[number];
 
 export const bitwardenCliDoc: CliDocSpec = {
@@ -20,6 +21,7 @@ export const bitwardenCliDoc: CliDocSpec = {
   summary: "Manage the Bitwarden vault used for Windline secrets.",
   sections: [
     { title: "Vault", commands: [
+      { name: "setup", hint: "Check prerequisites and configure Bitwarden for new secrets", tip: "Run in a terminal. Use folders to look up a destination ID and status to verify the vault session." },
       { name: "status", hint: "Show vault and indexed secret status" },
       { name: "folders", hint: "List available vault folders" },
       { name: "folder", hint: "Select a folder and move managed notes", args: "[<id-or-name>|--none]" },
@@ -35,6 +37,7 @@ export const bitwardenCliDoc: CliDocSpec = {
 };
 
 const usage = `Usage
+  windline plugin bitwarden setup
   windline plugin bitwarden status
   windline plugin bitwarden folders
   windline plugin bitwarden folder [<id-or-name>|--none]
@@ -140,6 +143,14 @@ export function registerCli(actions: BitwardenCliActions) {
     if (fromMenu && (command === "put" || command === "rotate") && process.stdin.isTTY) {
       const commandArgs = command === "put" ? `${arg} ${name}` : arg;
       return usageFailure(cli, `Use redirected stdin for the secret value: windline plugin bitwarden ${command} ${commandArgs} < value.txt`, [command]);
+    }
+    if (command === "setup" && args.length === 1) {
+      if (!cli?.interactive) {
+        err(cli, "Setup requires a terminal. Run windline plugin bitwarden status to inspect the vault session.");
+        return 2;
+      }
+      try { return await actions.setup(cli); }
+      catch (error) { return runtimeFailure(cli, error); }
     }
     if (command === "status" && args.length === 1) {
       try {

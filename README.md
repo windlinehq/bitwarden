@@ -8,11 +8,16 @@ Use a dedicated Bitwarden account or CLI profile accessible to the OS user runni
 
 ```sh
 windline plugin install --local "$PWD" --copy
+windline plugin bitwarden setup
 export BW_SESSION="$(bw unlock --raw)"
 windline plugin bitwarden status
 ```
 
 Restart the Windline runtime after installation. The runtime needs the same CLI profile and an unlocked session. An export in a terminal only applies to processes started from that environment. The plugin never prompts for a master password or runs login, unlock or sync. Run `bw sync` after making changes from another client.
+
+In a terminal, setup displays the current executable, session source, timeout and destination for new notes. Its prerequisite checks use executable discovery and session-file metadata. Run `status` to verify the unlocked vault and `folders` to look up a folder ID. Setup prompts for a file path when selecting a file-backed session. Enter only the path.
+
+Saving from setup requires a Core version with the CLI setup config capability. If the plugin has an attached service user, it needs `config.plugins.windline-bitwarden.read` and `config.plugins.windline-bitwarden.write`. The terminal shows a summary and asks before saving. Restart the runtime after changing the executable, session source or timeout. Setup edits the default for new notes. Use the explicit move command below to relocate indexed notes. On older Core versions, make operator settings changes in `config.toml`.
 
 ### Service sessions
 

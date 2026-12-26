@@ -62,6 +62,7 @@ describe("Bitwarden CLI", () => {
   it("keeps plain status output when the host is absent", async () => {
     capture();
     const run = registerCli({
+      async setup() { throw new Error("Unexpected setup"); },
       async status() { return { status: "unlocked", count: 2 }; },
       async folders() { return []; }, async folder() { return { folder: null, count: 0 }; },
       async put() { return "secret:id:windline-bitwarden"; }, async list() { return []; },
@@ -82,6 +83,7 @@ describe("Bitwarden CLI", () => {
     const { cli, calls } = host({ selects: ["folder", "folder-a"] });
     let moved = false;
     const run = registerCli({
+      async setup() { throw new Error("Unexpected setup"); },
       async status() { return {}; },
       async folders() { return [{ id: "folder-a", name: "Production" }]; },
       async folder() { moved = true; return { folder: null, count: 1 }; },
@@ -100,6 +102,7 @@ describe("Bitwarden CLI", () => {
     const { cli, calls } = host({ selects: ["delete", "secret-42"], texts: ["client"] });
     let deleted = false;
     const run = registerCli({
+      async setup() { throw new Error("Unexpected setup"); },
       async status() { return {}; }, async folders() { return []; }, async folder() { return { folder: null, count: 0 }; },
       async put() { return ""; }, async list() { return [{ id: "secret-42", name: "api-key", version: 3 }]; },
       async rotate() { return 0; }, async delete() { deleted = true; return true; },
@@ -115,6 +118,7 @@ describe("Bitwarden CLI", () => {
     output.stderr.length = 0;
     const { cli, calls } = host({ selects: ["put"], texts: ["client", "api-key"] });
     const run = registerCli({
+      async setup() { throw new Error("Unexpected setup"); },
       async status() { return {}; }, async folders() { return []; }, async folder() { return { folder: null, count: 0 }; },
       async put() { return "secret:secret-42:windline-bitwarden"; }, async list() { return []; },
       async rotate() { return 0; }, async delete() { return false; },
@@ -130,6 +134,7 @@ describe("Bitwarden CLI", () => {
     const cancelled = new Error("Cancelled.");
     const { cli } = host({ cancel: cancelled });
     const run = registerCli({
+      async setup() { throw new Error("Unexpected setup"); },
       async status() { return {}; }, async folders() { return []; }, async folder() { return { folder: null, count: 0 }; },
       async put() { return ""; }, async list() { return []; }, async rotate() { return 0; }, async delete() { return false; },
     });
